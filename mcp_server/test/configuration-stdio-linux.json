@@ -1,10 +1,10 @@
 {
   "mcpServers": {
     "mcp-server": {
-      "command": "/home/giuseppe/Documents/GITHUB/mcp_server/build/mcp_server",
+      "command": "/mnt/pfs-baidu/algorithm/chendaoyi13035/mcp-main/build/mcp_server/mcp_server",
       "args": [
-        "-l","/home/giuseppe/Documents/GITHUB/mcp_server/build/logs",
-        "-p","/home/giuseppe/Documents/GITHUB/mcp_server/build/plugins"
+        "-l","/mnt/pfs-baidu/algorithm/chendaoyi13035/mcp-main/build/logs",
+        "-p","/mnt/pfs-baidu/algorithm/chendaoyi13035/mcp-main/build/mcp_server/plugins"
       ],
       "env": {
         "CUSTOM_API_KEY_1": "your-api-key-here",

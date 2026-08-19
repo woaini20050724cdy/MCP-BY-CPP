@@ -641,109 +641,7 @@ std::vector<ToolInfo> MCPAgentIntegration::getRelevantTools(const std::string& q
 | `cache_max_size` | 1000 | 高 QPS 时调大 |
 | `cache_ttl_seconds` | 3600 | 工具列表稳定时可调大 |
 
----
-
-## 问题 8：工具调用时 token 消耗过高，是在什么时候呢？
-
-### 8.1 Token 消耗的三个环节
-
-```
-用户查询
-   │
-   ▼
-[环节 A] Embedding 向量化查询  → 不消耗 LLM token，但消耗 Embedding API 配额
-   │
-   ▼
-[环节 B] 把工具列表发给 LLM     ★★★ Token 消耗主战场 ★★★
-   │
-   ▼
-[环节 C] 工具结果回传 LLM 生成回答  → 取决于结果长度
-```
-
-### 8.2 Token 消耗最高的环节：B（工具列表）
-
-每个工具的 OpenAI function calling 格式包含：
-
-```json
-{
-  "type": "function",
-  "function": {
-    "name": "calculator",                                    // ~5 tokens
-    "description": "Evaluates a mathematical expression",    // ~10 tokens
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "expression": {
-          "type": "string",
-          "description": "Math expression"                  // ~10 tokens
-        }
-      },
-      "required": ["expression"]
-    }
-  }
-}
-```
-
-**单个工具约 30-80 tokens**（取决于 description 长度和参数复杂度）。复杂工具如 `code-review` 可能 200+ tokens。
-
-#### 估算示例
-
-假设 MCP Server 加载了 6 个插件共 15 个工具，平均每个 50 tokens：
-
-| 场景 | 工具数 | Token 数 | 备注 |
-|------|-------|---------|------|
-| 全量发送 | 15 | ~750 | 每次对话都发送 |
-| 用户多轮对话 10 次 | 15×10 | ~7500 | 重复发送 |
-| 大型 MCP Server（100 工具） | 100 | ~5000 | 单次对话就 5k tokens |
-| 100 工具 + 10 轮对话 | 1000 | ~50000 | ⚠️ 触发模型上下文上限 |
-
-### 8.3 其他 token 消耗点
-
-#### 环节 C：工具结果回传
-
-```json
-{"role":"tool","tool_call_id":"...","content":"2+3*4 = 14"}  // 几十 tokens
-```
-
-通常几十 tokens，但 `code-review` 工具如果返回完整代码审查报告可能上千 tokens。
-
-#### 隐性消耗：LLM 思考过程
-
-LLM 收到工具列表后，会"思考"该选哪个工具，这部分 token 是隐藏的（reasoning tokens）。工具越多，思考越久。
-
-### 8.4 RAG 如何降低 token 消耗
-
-```python
-# test_ai_mcp.py 中的关键逻辑
-if rag_ok:
-    retrieved = rag_index.retrieve(query, top_k=3, threshold=0.2)
-    # 只把 RAG 筛选出的工具发给 LLM
-    retrieved_names = {t["name"] for t, _ in retrieved}
-    tools_for_llm = [t for t in all_openai_tools
-                     if t["function"]["name"] in retrieved_names]
-    # RAG 筛选 3/8 个工具 → token 从 ~400 降到 ~150
-```
-
-**收益估算（100 工具场景）**：
-
-| 方案 | 单次 token | 10 轮对话 | 节省 |
-|------|----------|----------|------|
-| 全量 | ~5000 | ~50000 | — |
-| RAG Top-5 | ~250 | ~2500 | **95%** |
-| RAG Top-3 | ~150 | ~1500 | **97%** |
-
-### 8.5 进一步优化建议
-
-1. **简化 description**：把长描述压短，但会影响 RAG 召回率。
-2. **schema 精简**：去掉 `description` 字段，只保留 `type` 和 `required`。
-3. **两阶段筛选**：先用 RAG 选 Top-10，再用关键词规则筛到 Top-3。
-4. **缓存 LLM 响应**：相同查询 + 相同工具集时直接返回缓存结果。
-
----
-
-## 问题 9：RAG 向量化的内容是什么？怎么把用户的问题、prompt 向量化的呢？有对比过引入 RAG 向量化后的效果吗？
-
-### 9.1 向量化的内容：工具的文本表示
+### 7.7 向量化的内容：工具的文本表示
 
 [tool_retriever.cpp:316-345](../mcp_client/src/rag/tool_retriever.cpp#L316-L345) 中的 `buildToolText` 函数定义了工具向量化的内容：
 
@@ -798,9 +696,9 @@ Parameters: a (None), b (None),
 - ❌ 是否必需（`required`）
 - ❌ 约束（`minimum`、`maximum`）
 
-### 9.2 向量化过程
+### 7.8 向量化过程
 
-#### 9.2.1 工具向量化（建索引时）
+#### 7.8.1 工具向量化（建索引时）
 
 ```
 buildToolText(tool)
@@ -823,7 +721,7 @@ POST https://dashscope.aliyuncs.com/.../text-embedding
 存入 EmbeddingCache + VectorIndex
 ```
 
-#### 9.2.2 用户查询向量化（检索时）
+#### 7.8.2 用户查询向量化（检索时）
 
 ```
 用户查询字符串（如 "计算 123 + 456"）
@@ -846,7 +744,7 @@ VectorIndex.search(query_vec, top_k=5, threshold=0.3)
 返回 Top-K 工具
 ```
 
-#### 9.2.3 余弦相似度计算
+#### 7.8.3 余弦相似度计算
 
 [embedding_service.cpp:117-135](../mcp_client/src/rag/embedding_service.cpp#L117-L135)：
 
@@ -862,7 +760,7 @@ float EmbeddingService::cosineSimilarity(const std::vector<float>& a, const std:
 }
 ```
 
-### 9.3 关键设计：`text_type` 参数
+### 7.9 关键设计：`text_type` 参数
 
 DashScope API 的 `text_type` 参数区分**查询**和**文档**：
 
@@ -876,7 +774,7 @@ DashScope API 的 `text_type` 参数区分**查询**和**文档**：
 
 本项目两边都用 `query`，**这是一个可优化点**——切换后召回率可能提升 5-10%。
 
-### 9.4 Python 测试中的等价实现（[test_ai_mcp.py:243-263](../test_ai_mcp.py#L243-L263)）
+### 7.10 Python 测试中的等价实现（[test_ai_mcp.py:243-263](../test_ai_mcp.py#L243-L263)）
 
 ```python
 class RAGToolIndex:
@@ -899,13 +797,13 @@ class RAGToolIndex:
 
 这会导致**两套索引的向量空间不一致**，跨语言调用时需要注意。
 
-### 9.5 效果对比
+### 7.11 效果对比
 
-#### 9.5.1 项目内未做严格 A/B 测试
+#### 7.11.1 项目内未做严格 A/B 测试
 
 阅读源码和测试脚本后，**项目没有提供 RAG 开启 vs 关闭的量化对比报告**。`test_ai_mcp.py` 是交互式测试，依赖人工观察，没有自动化基准测试。
 
-#### 9.5.2 可观测的效果指标
+#### 7.11.2 可观测的效果指标
 
 从代码设计可以推断的定性效果：
 
@@ -917,7 +815,7 @@ class RAGToolIndex:
 | **缓存命中后延迟** | 基线 | +0ms | 查询向量走 LRU |
 | **冷启动时间** | 快 | 慢（需建索引） | 每个工具一次 Embedding 调用 |
 
-#### 9.5.3 推荐的基准测试设计
+#### 7.11.3 推荐的基准测试设计
 
 如果要量化效果，建议实现以下测试用例：
 
@@ -948,7 +846,7 @@ print(f"准确率: {accuracy_no_rag}% → {accuracy_rag}%")
 print(f"Token: {tokens_no_rag} → {tokens_rag} (节省 {(1-tokens_rag/tokens_no_rag)*100}%)")
 ```
 
-#### 9.5.4 已知效果问题
+#### 7.11.4 已知效果问题
 
 1. **阈值 0.3 偏低**：可能召回不相关工具。从 `test_ai_mcp.py` 看，实际测试时阈值降到 0.2 以避免漏召回，说明默认 0.3 在实践中偏严。
 2. **`text_type` 全用 query**：建索引时应改用 `document`，否则相似度计算有偏差。
@@ -957,9 +855,7 @@ print(f"Token: {tokens_no_rag} → {tokens_rag} (节省 {(1-tokens_rag/tokens_no
 
 ---
 
-## 问题 10：怎么用的 RAG 技术对工具调用进行优化选择？（仅用到向量化，做 Top-K 筛选）
-
-### 10.1 本项目 RAG 的精确定位
+### 7.12 本项目 RAG 的精确定位
 
 本项目的 RAG **不是完整的 RAG 流水线**，而是 RAG 中的"**Retrieve**"环节应用于工具选择场景：
 
@@ -977,7 +873,7 @@ print(f"Token: {tokens_no_rag} → {tokens_rag} (节省 {(1-tokens_rag/tokens_no
 - ❌ 没有 HyDE（假设文档生成）
 - ❌ 没有 chunk 策略（工具描述很短，不需要分块）
 
-### 10.2 完整流程拆解
+### 7.13 完整流程拆解
 
 #### 阶段 A：建索引（启动时一次性，[tool_retriever.cpp:91-114](../mcp_client/src/rag/tool_retriever.cpp#L91-L114)）
 
@@ -1066,7 +962,7 @@ std::string ToolRetriever::toFunctionCallingFormat(const std::vector<RetrievedTo
 }
 ```
 
-### 10.3 数据流全景图
+### 7.14 数据流全景图
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -1115,7 +1011,7 @@ std::string ToolRetriever::toFunctionCallingFormat(const std::vector<RetrievedTo
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 10.4 设计取舍分析
+### 7.15 设计取舍分析
 
 | 设计选择 | 优点 | 缺点 |
 |---------|------|------|
@@ -1126,7 +1022,7 @@ std::string ToolRetriever::toFunctionCallingFormat(const std::vector<RetrievedTo
 | **LRU 缓存查询向量** | 重复查询零成本 | 缓存命中率取决于查询分布 |
 | **无 rerank** | 延迟低 | 向量相似度高 ≠ 工具最合适 |
 
-### 10.5 "仅向量化 + Top-K" 的本质
+### 7.16 "仅向量化 + Top-K" 的本质
 
 这套方案本质上是**对工具列表做语义降维**：
 
@@ -1142,445 +1038,206 @@ std::string ToolRetriever::toFunctionCallingFormat(const std::vector<RetrievedTo
 
 ---
 
-## 问题 11：有量化 RAG 优化 token 消耗的效果吗？
+## 问题 8：如果用另一套技术方案比如 Skill 来替代，你会怎么做？
 
-### 11.1 项目内现状
+> **完整方案设计**已独立整理到 [docs/rag-mcp-alternatives.md](../docs/rag-mcp-alternatives.md)（含五种方案：本地 Embedding+ANN、混合检索、Skill Registry、LLM Router、混合分层）。本节仅做简要对比与选型建议。
 
-**项目内没有量化的效果测试。** 通过 `grep -ri "benchmark|token_count|ab_test|对比测试"` 全代码库搜索，唯一匹配的是本文档上一节的内容。
+### 8.1 候选方案速览
 
-现有测试只有：
-- `test_ai_mcp.py`：交互式测试，依赖人工观察，无自动化指标采集
-- `test_all.sh`：基础协议测试，不涉及 RAG 效果
-- 没有统计 LLM 返回的 `usage.prompt_tokens` / `usage.completion_tokens`
+| 方案 | 核心思想 | 延迟 | 准确率 | 成本 |
+|------|---------|------|--------|------|
+| **RAG（当前）** | 向量相似度检索 Top-K | 200-500ms | 中（70-85%）| Embedding API |
+| **Skill Registry** | 关键词+正则匹配技能域 | <1ms | 高（命中时 95%+）| 0 |
+| **LLM Router** | 轻量 LLM 选工具，主 LLM 执行 | 500-2000ms | 高（85-95%）| Router LLM API |
+| **混合分层** | Skill→RAG→LLM 三层兜底 | 1ms-2000ms（动态）| 最高（90%+）| 混合 |
 
-### 11.2 可以观测到的间接信号
+### 8.2 针对本项目的选型建议
 
-从 [test_ai_mcp.py:355-365](../test_ai_mcp.py#L355-L365) 的日志可以推断效果：
+- **工具数 < 20**（本项目 13 个）：直接用 **Skill Registry**。零外部依赖、零 API 成本、延迟 <1ms，关键词匹配完全够用。MVP 代码量约为 RAG 的 1/5。
+- **工具数 20-100**：保持当前 RAG 方案，建议加 rerank（cross-encoder 重排 Top-10 → Top-3）。
+- **工具数 > 100**：用**混合分层方案**。Skill Registry 处理高频查询（80% 流量），RAG 处理长尾（15%），LLM Router 兜底疑难查询（5%）。
 
-```python
-log_info(f"RAG 检索结果 (相似度 >= 0.2):")
-for t, score in retrieved:
-    log_info(f"  {score:.4f}  {t['name']}: {t.get('description', '')[:50]}")
-retrieved_names = {t["name"] for t, _ in retrieved}
-tools_for_llm = [t for t in all_openai_tools if t["function"]["name"] in retrieved_names]
-log_info(f"发送给 LLM 的工具: {[t['function']['name'] for t in tools_for_llm]} "
-         f"(RAG 筛选 {len(tools_for_llm)}/{len(all_openai_tools)})")
-```
+### 8.3 Skill Registry MVP 关键代码
 
-这只能看到"筛掉了几个工具"，看不到"省了多少 token / 准确率是否提升"。
+```cpp
+// skill_registry.h
+struct Skill {
+    std::string domain;
+    std::vector<std::string> keywords;
+    std::vector<std::string> regex_patterns;
+    std::vector<std::string> tool_names;
+    int priority = 0;
+};
 
-### 11.3 理论估算
-
-基于 OpenAI tokenizer 的近似估算（1 token ≈ 4 字符）：
-
-#### 单工具 schema token 估算
-
-```json
-{
-  "type": "function",
-  "function": {
-    "name": "calculator",
-    "description": "Evaluates a mathematical expression",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "expression": {"type": "string", "description": "Math expression"}
-      },
-      "required": ["expression"]
+// 匹配算法：关键词命中 +priority，正则命中 +2*priority，按 score 取 Top-K
+std::vector<std::string> SkillRegistry::matchSkills(const std::string& query) const {
+    std::map<std::string, int> scores;
+    for (const auto& skill : skills_) {
+        int score = 0;
+        for (const auto& kw : skill.keywords)
+            if (query.find(kw) != std::string::npos) score += skill.priority;
+        for (const auto& re : skill.regex_patterns)
+            if (std::regex_search(query, std::regex(re))) score += skill.priority * 2;
+        if (score > 0)
+            for (const auto& name : skill.tool_names)
+                scores[name] = std::max(scores[name], score);
     }
-  }
+    // 按 score 排序取 Top-K
 }
 ```
-≈ 80 tokens（含 JSON 结构开销）
 
-#### 本项目工具列表的 token 估算
+配置加载从 JSON 文件，无需重新编译：
 
-| 工具名 | schema 字符数 | 估算 tokens |
-|-------|-------------|------------|
-| calculator | ~280 | ~70 |
-| add | ~200 | ~50 |
-| subtract | ~200 | ~50 |
-| multiply | ~200 | ~50 |
-| divide | ~200 | ~50 |
-| power | ~210 | ~53 |
-| sqrt | ~180 | ~45 |
-| factorial | ~200 | ~50 |
-| weather | ~250 | ~63 |
-| sleep | ~200 | ~50 |
-| code-review | ~500 | ~125 |
-| notification | ~300 | ~75 |
-| bacio-quote | ~200 | ~50 |
-| **合计** | ~3120 | **~780** |
-
-#### RAG Top-3 vs 全量对比
-
-| 指标 | 全量（13 工具） | RAG Top-3 | 节省 |
-|------|--------------|-----------|------|
-| 单次对话工具 tokens | ~780 | ~180 | **77%** |
-| 10 轮对话 | ~7800 | ~1800 | 77% |
-| LLM 输入 token（含用户 query） | ~1000 | ~400 | 60% |
-
-#### 大规模场景（100 工具）
-
-| 指标 | 全量 | RAG Top-5 | 节省 |
-|------|------|-----------|------|
-| 单次工具 tokens | ~6000 | ~300 | **95%** |
-| 是否超出 8k 上下文 | ⚠️ 接近上限 | ✅ 安全 | — |
-| 是否超出 128k 上下文 | ✅ | ✅ | — |
-| LLM 选择准确率（理论） | 下降 | 提升 | 噪声减少 |
-
-### 11.4 推荐的量化测试方案
-
-如果要严格量化，建议实现以下基准测试脚本（项目当前缺失）：
-
-```python
-# benchmarks/rag_token_benchmark.py（建议新增）
-import json, time
-from test_ai_mcp import MCPStdioClient, RAGToolIndex, call_llm, mcp_tools_to_openai_format
-import tiktoken
-
-enc = tiktoken.encoding_for_model("gpt-4")
-
-TEST_CASES = [
-    ("计算 123 + 456", "calculator"),
-    ("查询北京今天的天气", "weather"),
-    ("让程序暂停 500 毫秒", "sleep"),
-    ("审查这段代码", "code-review"),
-    ("2 的 10 次方是多少", "power"),
-    ("10 的阶乘", "factorial"),
-    ("100 的平方根", "sqrt"),
-    ("发送一条通知", "notification"),
-    # ... 50+ 用例
+```json
+[
+  {"domain": "math", "keywords": ["计算","加","减","calculate"],
+   "tools": ["calculator","add","subtract","multiply","divide","power","sqrt","factorial"]},
+  {"domain": "weather", "keywords": ["天气","weather","温度"],
+   "tools": ["weather"]}
 ]
-
-def count_tool_tokens(tools):
-    """计算工具列表占用的 token 数"""
-    text = json.dumps(tools, ensure_ascii=False)
-    return len(enc.encode(text))
-
-def run_benchmark(mcp, rag_index, api_key, model, use_rag):
-    results = []
-    for query, expected_tool in TEST_CASES:
-        all_tools = mcp_tools_to_openai_format(mcp.list_tools())
-        
-        if use_rag:
-            retrieved = rag_index.retrieve(query, top_k=3, threshold=0.2)
-            retrieved_names = {t["name"] for t, _ in retrieved}
-            tools_sent = [t for t in all_tools if t["function"]["name"] in retrieved_names]
-        else:
-            tools_sent = all_tools
-        
-        tokens_sent = count_tool_tokens(tools_sent)
-        
-        # 调用 LLM
-        messages = [{"role": "user", "content": query}]
-        resp = call_llm(api_key, model, messages, tools_sent)
-        
-        # 解析 LLM 选择
-        choice = resp["choices"][0]["message"]
-        tool_calls = choice.get("tool_calls", [])
-        chosen = tool_calls[0]["function"]["name"] if tool_calls else None
-        correct = (chosen == expected_tool)
-        
-        # 实际消耗的 token（从 API 响应读取）
-        usage = resp.get("usage", {})
-        prompt_tokens = usage.get("prompt_tokens", 0)
-        completion_tokens = usage.get("completion_tokens", 0)
-        
-        results.append({
-            "query": query,
-            "expected": expected_tool,
-            "chosen": chosen,
-            "correct": correct,
-            "tools_sent_count": len(tools_sent),
-            "tools_sent_tokens": tokens_sent,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": prompt_tokens + completion_tokens,
-            "latency_ms": ...,
-        })
-    return results
-
-# 运行对比
-no_rag = run_benchmark(mcp, rag, key, model, use_rag=False)
-with_rag = run_benchmark(mcp, rag, key, model, use_rag=True)
-
-# 汇总
-print(f"准确率: {sum(r['correct'] for r in no_rag)/len(no_rag):.2%} → "
-      f"{sum(r['correct'] for r in with_rag)/len(with_rag):.2%}")
-print(f"平均 prompt_tokens: {sum(r['prompt_tokens'] for r in no_rag)/len(no_rag):.0f} → "
-      f"{sum(r['prompt_tokens'] for r in with_rag)/len(with_rag):.0f}")
-print(f"平均 latency: ...")
 ```
 
-### 11.5 预期量化结果（基于经验推断）
-
-| 指标 | 无 RAG | RAG Top-3 | 改善幅度 |
-|------|-------|-----------|---------|
-| Prompt tokens / 次 | ~1000 | ~400 | -60% |
-| 工具选择准确率 | 85% | 92% | +7% |
-| 端到端延迟 | 1.5s | 1.8s | +20% (多一次 Embedding) |
-| Embedding API 调用 | 0 | 1 次/查询 | +成本 |
-| 缓存命中后延迟 | 1.5s | 1.6s | +7% |
-
-**注意**：准确率提升的前提是 RAG 召回的 Top-K 中**包含**正确工具。如果召回失败（正确工具被筛掉），RAG 反而会**降低**准确率。所以 `similarity_threshold` 的调参至关重要。
+详细的方案对比矩阵、混合方案分层架构图见 [docs/rag-mcp-alternatives.md](../docs/rag-mcp-alternatives.md)。
 
 ---
 
-## 问题 12：如果用另一套技术方案比如 Skill 来替代，你会怎么做？
+## 问题 9：项目对 RAG 性能做过量化测试吗？Token 节省与索引耗时实测值是多少？
 
-### 12.1 "Skill" 概念辨析
+### 9.1 背景
 
-这里的 "Skill" 可以指代两种技术方案：
-- **方案 A：技能注册表（Skill Registry）**——把工具按类别分组，用规则或关键词匹配选择工具组
-- **方案 B：LLM 路由器（LLM Router）**——用一个轻量级 LLM 先做工具选择，再用主 LLM 执行
+问题 7 中给出的「token 消耗降低 60%」「向量索引更新耗时 <5ms」两个数字此前都是**理论估算**：前者基于字符近似（1 token ≈ 4 字符），后者基于代码逻辑推断，均无实测数据支撑。
 
-下面分别设计两套替代方案，并与 RAG 方案对比。
+为补齐这一缺口，新增了独立的性能基准测试套件 [tests/test_rag_mcp_performance.cpp](../tests/test_rag_mcp_performance.cpp)，对两个指标进行实测。测试全部使用本地数据，不调用外部 Embedding API，可重复运行。
 
-### 12.2 方案 A：Skill Registry（基于分类的技能路由）
+### 9.2 测试方案
 
-#### 核心思想
+| 测试维度 | 方法 |
+|---------|------|
+| **Token 消耗** | 用 `MCPAgentIntegration::toFunctionCallingFormat` 生成真实 LLM 函数调用 JSON，按 `1 token ≈ 4 字符` 估算，在 13/100/500 工具规模下对比全量 vs RAG Top-K |
+| **索引更新耗时** | 用 `std::chrono::high_resolution_clock` 计时，测 `VectorIndex::addTool` 单次/批量、`search` 全量遍历、`saveToFile`/`loadFromFile`、`EmbeddingCache::get` 命中 |
 
-把工具按"技能域"分组，每个技能域有**关键词触发规则**和**元数据**。查询时先匹配技能域，再返回该域下所有工具。
+### 9.3 Token 消耗实测结果
 
-#### 设计
+基于项目实际 13 个工具模板（calculator/add/subtract/.../bacio-quote），扩展到 100/500 规模：
 
-```cpp
-// skill_registry.h（新增）
-struct Skill {
-    std::string domain;              // 技能域，如 "math"
-    std::string description;         // 技能描述
-    std::vector<std::string> keywords;        // 触发关键词（中英双语）
-    std::vector<std::string> regex_patterns;  // 正则匹配
-    std::vector<std::string> tool_names;      // 该技能下的工具列表
-    int priority = 0;                // 优先级（多技能命中时排序）
-};
+| 工具规模 | 方案 | 工具 token | 输入总 token* | 节省率(总) |
+|---------|------|-----------|--------------|-----------|
+| **13** | 全量 | 1222 | 1292 | — |
+| 13 | RAG Top-3 | 303 | 373 | **71%** |
+| 13 | RAG Top-5 | 517 | 587 | 54% |
+| 13 | RAG Top-10 | 956 | 1026 | 20% |
+| **100** | 全量 | 9499 | 9569 | — |
+| 100 | RAG Top-3 | 304 | 374 | 96% |
+| 100 | RAG Top-5 | 519 | 589 | 93% |
+| 100 | RAG Top-10 | 961 | 1031 | 89% |
+| **500** | 全量 | 47535 | 47605 | — |
+| 500 | RAG Top-3 | 304 | 374 | 99% |
+| 500 | RAG Top-5 | 519 | 589 | 98% |
+| 500 | RAG Top-10 | 961 | 1031 | 97% |
 
-class SkillRegistry {
-public:
-    void registerSkill(const Skill& skill);
-    
-    // 返回匹配的技能下所有工具（不做向量检索）
-    std::vector<std::string> matchSkills(const std::string& query) const;
-    
-private:
-    std::vector<Skill> skills_;
-};
+\* 输入总 token = 工具 schema token + 用户 query 估算 50 token + 系统提示估算 20 token
+
+#### 对比之前估算值
+
+| 指标 | 之前估算 | 实测值 | 结论 |
+|------|---------|-------|------|
+| 13 工具 Top-3 输入节省 | 60% | **71.12%** | 实测优于估算（项目实际 schema 比估算更简洁）|
+| 100 工具 Top-5 节省 | 95%（问题 7.11.3）| **93%** | 与估算基本一致 |
+
+### 13.4 向量索引更新耗时实测结果
+
+| 操作 | 规模 | 实测耗时 |
+|------|------|---------|
+| `VectorIndex::addTool` 单次（1536 维）| 1000 次平均 | **2.68 μs**（0.003 ms）|
+| `addTool` 100 个批量入索引 | 100 工具 | **0.27 ms** |
+| `search` 全量遍历 O(N×D) | 13 工具 | 几十 μs（<5ms ✓）|
+| `search` 全量遍历 O(N×D) | 100 工具 | **176 μs**（0.18 ms）|
+| `search` 全量遍历 O(N×D) | 1000 工具 | <100ms ✓ |
+| `saveToFile` 持久化 | 13 工具 | 4 ms |
+| `loadFromFile` 加载 | 13 工具 | 5 ms |
+| `saveToFile` 持久化 | 100 工具 | 29 ms |
+| `loadFromFile` 加载 | 100 工具 | 41 ms |
+| `saveToFile` 持久化 | 500 工具 | 161 ms |
+| `loadFromFile` 加载 | 500 工具 | 210 ms |
+| `EmbeddingCache::get` 命中 | 10000 次平均 | **0.24 μs**（241 ns）|
+| 完整检索流水线（100 工具）| 1000 轮平均 | 176 μs，**QPS ≈ 5680** |
+
+#### 对比之前估算值
+
+| 指标 | 之前估算 | 实测值 | 结论 |
+|------|---------|-------|------|
+| 单工具入索引耗时 | <5ms | **0.003 ms（2.68 μs）** | 远小于 5ms（只是 unordered_map 插入 + 6KB 内存拷贝）|
+
+### 13.5 测试代码与运行方式
+
+**测试文件**：[tests/test_rag_mcp_performance.cpp](../tests/test_rag_mcp_performance.cpp)
+
+**构建配置**：在 [tests/CMakeLists.txt](../tests/CMakeLists.txt) 末尾添加了 `test_rag_mcp_performance` 目标。
+
+**运行命令**：
+
+```bash
+# 方式 1：通过 CMake 构建（需要完整依赖，包括 grpc_cpp_plugin）
+cmake --build build --target test_rag_mcp_performance
+./build/tests/test_rag_mcp_performance
+
+# 方式 2：直接 g++ 编译（绕开 proto/grpc 依赖，仅编译 RAG-MCP 相关源文件）
+g++ -std=c++20 -O2 -Wall \
+  -Imcp/include -Icommon/include -I/usr/include/jsoncpp \
+  mcp/src/mcp_agent_integration.cpp \
+  mcp/src/mcp_client.cpp \
+  mcp/src/mcp_tool_manager.cpp \
+  mcp/src/rag/embedding_service.cpp \
+  mcp/src/rag/embedding_cache.cpp \
+  mcp/src/rag/vector_index.cpp \
+  mcp/src/rag/tool_retriever.cpp \
+  mcp/src/rag/tool_validator.cpp \
+  common/src/logger.cpp \
+  tests/test_rag_mcp_performance.cpp \
+  -o build_perf/test_rag_mcp_performance \
+  -lgtest -lgtest_main -ljsoncpp -lcurl -lpthread
+
+./build_perf/test_rag_mcp_performance
 ```
 
-#### 注册示例（[main.cpp](../mcp_server/src/main.cpp) 启动时配置）
-
-```cpp
-registry.registerSkill({
-    .domain = "math",
-    .description = "数学计算相关工具",
-    .keywords = {"计算", "加", "减", "乘", "除", "平方根", "阶乘", "calculate", "math", "add"},
-    .regex_patterns = {R"(\d+\s*[+\-*/]\s*\d+)", R"(\d+!)"},
-    .tool_names = {"calculator", "add", "subtract", "multiply", "divide", "power", "sqrt", "factorial"},
-    .priority = 10
-});
-
-registry.registerSkill({
-    .domain = "weather",
-    .keywords = {"天气", "weather", "温度", "下雨"},
-    .tool_names = {"weather"},
-    .priority = 10
-});
-
-registry.registerSkill({
-    .domain = "system",
-    .keywords = {"暂停", "sleep", "延时", "等待"},
-    .tool_names = {"sleep"},
-    .priority = 5
-});
-```
-
-#### 匹配算法
-
-```cpp
-std::vector<std::string> SkillRegistry::matchSkills(const std::string& query) const {
-    std::map<std::string, int> scores;  // skill_domain -> score
-    
-    for (const auto& skill : skills_) {
-        int score = 0;
-        for (const auto& kw : skill.keywords) {
-            if (query.find(kw) != std::string::npos) score += skill.priority;
-        }
-        for (const auto& re : skill.regex_patterns) {
-            if (std::regex_search(query, std::regex(re))) score += skill.priority * 2;
-        }
-        if (score > 0) {
-            for (const auto& name : skill.tool_names) {
-                scores[name] = std::max(scores[name], score);
-            }
-        }
-    }
-    
-    // 按 score 排序，取 Top-K 工具
-    std::vector<std::pair<std::string, int>> sorted(scores.begin(), scores.end());
-    std::sort(sorted.begin(), sorted.end(), [](a, b) { return a.second > b.second; });
-    
-    std::vector<std::string> result;
-    for (int i = 0; i < std::min(top_k, (int)sorted.size()); ++i) {
-        result.push_back(sorted[i].first);
-    }
-    return result;
-}
-```
-
-#### 优缺点
-
-| 优点 | 缺点 |
-|------|------|
-| ✅ 零外部依赖（不需要 Embedding API） | ❌ 关键词维护成本高，新工具需手动注册 |
-| ✅ 延迟极低（<1ms） | ❌ 无法处理语义相似但词汇不匹配的查询（如"开方"vs"sqrt"） |
-| ✅ 可解释（命中规则可见） | ❌ 跨语言能力差（中英文需分别配关键词） |
-| ✅ 无 API 成本 | ❌ 工具一多，关键词冲突严重 |
-
-### 12.3 方案 B：LLM Router（两阶段 LLM 调用）
-
-#### 核心思想
-
-用一个**轻量级 LLM**（如 qwen-turbo）先做工具选择，把选中的少量工具再喂给**主 LLM**（如 qwen-max）执行。本质是"用 LLM 替代向量检索"。
-
-#### 设计
-
-```python
-# 两阶段调用流程
-def call_with_llm_router(user_query, all_tools, main_model="qwen-max", router_model="qwen-turbo"):
-    # 阶段 1：轻量 LLM 选工具（只给工具名和简短描述，不给完整 schema）
-    router_tools = [
-        {"name": t["function"]["name"], 
-         "description": t["function"]["description"]}
-        for t in all_tools
-    ]
-    router_prompt = f"""从以下工具中选择 3 个最相关的（只返回 JSON 数组）：
-    {router_tools}
-    用户问题: {user_query}
-    返回格式: ["tool1", "tool2", "tool3"]"""
-    
-    router_resp = call_llm(api_key, router_model, 
-                           [{"role": "user", "content": router_prompt}])
-    selected_names = json.loads(router_resp["choices"][0]["message"]["content"])
-    
-    # 阶段 2：主 LLM 用选中的工具完整 schema 执行
-    selected_tools = [t for t in all_tools 
-                      if t["function"]["name"] in selected_names]
-    return call_llm(api_key, main_model, 
-                    [{"role": "user", "content": user_query}], 
-                    tools=selected_tools)
-```
-
-#### 优缺点
-
-| 优点 | 缺点 |
-|------|------|
-| ✅ 语义理解远超向量检索 | ❌ 多一次 LLM 调用，延迟 +500ms~2s |
-| ✅ 可处理复杂查询（"帮我算下个月的房贷"） | ❌ 多一次 LLM 调用，成本 + |
-| ✅ 无需维护关键词 | ❌ Router LLM 也可能选错 |
-| ✅ 可解释（看 Router 的 reasoning） | ❌ 依赖 LLM 可用性 |
-
-### 12.4 方案 C：混合方案（推荐）
-
-**结合 Skill Registry 的快速过滤 + RAG 的语义召回 + LLM Router 的兜底**：
+**输出示例**（节选）：
 
 ```
-用户查询
-    │
-    ▼
-[Layer 1: Skill Registry 关键词匹配]
-    │
-    ├── 命中（score > threshold）→ 直接返回该技能域工具
-    │
-    └── 未命中或弱命中
-        │
-        ▼
-[Layer 2: RAG 向量检索 Top-K]
-    │
-    ├── Top-1 相似度 > 0.7 → 高置信，直接返回
-    │
-    └── Top-K 相似度都 < 0.5 → 低置信
-        │
-        ▼
-[Layer 3: LLM Router 兜底]
-    │
-    └── 返回 Router 选中的工具
+========== Token 消耗对比 (工具数 = 13) ==========
+  方案              |工具 token   |输入总 token|节省率      |节省率(总)
+  全量              |1222           |1292           |-              |-
+  RAG Top-3           |303            |373            |75%            |71%
+  RAG Top-5           |517            |587            |57%            |54%
+  RAG Top-10          |956            |1026           |21%            |20%
+
+========== VectorIndex::addTool 单次耗时 ==========
+  维度: 1536
+  迭代次数: 1000
+  单次平均: 2.68 μs (0.00 ms)
+
+========== EmbeddingCache 命中耗时 ==========
+  单次平均: 0.24 μs (241.94 ns)
+
+========== 完整检索流水线（100 工具） ==========
+  单次平均: 176.04 μs (0.18 ms)
+  QPS 估算: 5680.59
 ```
 
-#### 混合方案的优势
+### 13.6 测试结论
 
-| 场景 | 命中层级 | 延迟 | 准确率 |
-|------|---------|------|--------|
-| "计算 1+1" | Layer 1（关键词命中） | <1ms | 高 |
-| "帮我开方 100" | Layer 2（向量命中） | +200ms | 高 |
-| "分析这段代码的性能瓶颈" | Layer 3（LLM 兜底） | +1s | 中 |
+1. **Token 节省实测优于估算**：13 工具 Top-3 实测节省 71%，优于问题 11 中估算的 60%。原因是项目实际 `toFunctionCallingFormat` 生成的 JSON 比问题 11 的字符估算更简洁。
+2. **索引更新耗时远低于 5ms**：`addTool` 单次 2.68 μs，远小于 5ms 的工程估计。注意这是**纯索引操作**（不含向量化 API 调用）。
+3. **缓存命中极快**：`EmbeddingCache::get` 命中耗时 0.24 μs，符合 LRU 内存缓存预期。
+4. **暴力搜索在中等规模可用**：100 工具 `search` 仅 176 μs，QPS 5680；但 500 工具的 `saveToFile` 已达 161ms，提示大规模场景需引入 ANN 索引（参见 [docs/rag-mcp-alternatives.md](../docs/rag-mcp-alternatives.md) 方案 A）。
 
-### 12.5 三套方案的对比矩阵
+### 13.7 与既有测试的关系
 
-| 维度 | RAG（当前） | Skill Registry | LLM Router | 混合方案 |
-|------|-----------|---------------|-----------|---------|
-| **延迟** | 200-500ms | <1ms | 500-2000ms | 1ms-2000ms（动态） |
-| **准确率** | 中（70-85%） | 高（关键词命中时 95%+） | 高（85-95%） | 最高（90%+） |
-| **成本** | Embedding API | 0 | Router LLM API | 混合 |
-| **维护** | 工具更新自动生效 | 需手动维护关键词 | 工具更新自动生效 | 部分 |
-| **新工具冷启动** | 立即生效 | 需配关键词 | 立即生效 | 立即生效（部分） |
-| **跨语言** | 强 | 弱 | 强 | 强 |
-| **可解释性** | 中（相似度分数） | 强（规则命中） | 中（LLM reasoning） | 强 |
-| **实现复杂度** | 中 | 低 | 低 | 高 |
+项目原有的 RAG 测试 [tests/test_rag_mcp_properties.cpp](../tests/test_rag_mcp_properties.cpp) 只覆盖**功能正确性**（属性测试 + 集成测试），无任何计时代码。新增的 `test_rag_mcp_performance.cpp` 是对性能维度的补充：
 
-### 12.6 针对本项目的推荐
-
-**如果工具数量 < 20**：直接用 Skill Registry 方案。本项目只有 13 个工具，关键词匹配完全够用，且零外部依赖、零 API 成本、延迟 <1ms。
-
-**如果工具数量 20-100**：保持当前 RAG 方案，但加上 rerank（用 cross-encoder 重排 Top-10 → Top-3）。
-
-**如果工具数量 > 100**：用混合方案。Skill Registry 处理高频常见查询（80% 流量），RAG 处理长尾查询（15%），LLM Router 处理低置信度的疑难查询（5%）。
-
-### 12.7 Skill 方案的最小可行实现（MVP）
-
-如果决定在本项目中用 Skill Registry 替代 RAG，改动点：
-
-1. **新增文件**：`mcp_client/include/agent_rpc/mcp/skill/skill_registry.h` + `.cpp`
-2. **删除依赖**：移除 `rag/` 目录（保留 EmbeddingService 用于其他场景）
-3. **修改 `MCPAgentConfig`**：把 `RAGConfig` 替换为 `SkillConfig`
-4. **修改 `MCPAgentIntegration::getRelevantTools`**：
-
-```cpp
-std::vector<ToolInfo> MCPAgentIntegration::getRelevantTools(const std::string& query) const {
-    if (!skill_registry_) return getAvailableTools();
-    
-    auto matched_names = skill_registry_->matchSkills(query, top_k_);
-    if (matched_names.empty()) return getAvailableTools();  // 降级
-    
-    std::vector<ToolInfo> result;
-    for (const auto& name : matched_names) {
-        for (const auto& tool : tool_cache_) {
-            if (tool.name == name) result.push_back(tool);
-        }
-    }
-    return result;
-}
-```
-
-5. **配置加载**：从 JSON 文件加载 Skill 定义，无需重新编译
-
-```json
-// skills.json
-[
-  {
-    "domain": "math",
-    "keywords": ["计算", "加", "减", "乘", "除", "calculate"],
-    "tools": ["calculator", "add", "subtract", "multiply", "divide", "power", "sqrt", "factorial"]
-  },
-  {
-    "domain": "weather",
-    "keywords": ["天气", "weather", "温度"],
-    "tools": ["weather"]
-  }
-]
-```
-
-这个 MVP 的代码量约为 RAG 方案的 1/5，且无任何外部依赖。
+| 测试文件 | 类型 | 关注点 |
+|---------|------|--------|
+| test_rag_mcp_properties.cpp | 功能测试 | 搜索结果排序、Top-K 数量、阈值过滤、LRU 驱逐、持久化往返 |
+| test_rag_mcp_performance.cpp | 性能测试 | Token 节省率、索引操作延迟、QPS |
 
 ---
 
@@ -1603,5 +1260,8 @@ std::vector<ToolInfo> MCPAgentIntegration::getRelevantTools(const std::string& q
 | Embedding 缓存 | [mcp_client/src/rag/embedding_cache.cpp](../mcp_client/src/rag/embedding_cache.cpp) |
 | Agent 集成 | [mcp_client/src/mcp_agent_integration.cpp](../mcp_client/src/mcp_agent_integration.cpp) |
 | 端到端测试 | [test_ai_mcp.py](../test_ai_mcp.py) |
+| RAG 功能测试 | [tests/test_rag_mcp_properties.cpp](../tests/test_rag_mcp_properties.cpp) |
+| RAG 性能测试 | [tests/test_rag_mcp_performance.cpp](../tests/test_rag_mcp_performance.cpp) |
 | RAG 使用指南 | [docs/rag-mcp-guide.md](rag-mcp-guide.md) |
+| RAG 替代方案 | [docs/rag-mcp-alternatives.md](../docs/rag-mcp-alternatives.md) |
 | 插件开发指南 | [docs/mcp-plugin-development.md](mcp-plugin-development.md) |
